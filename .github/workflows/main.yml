@@ -3,13 +3,14 @@ name: Android CI Build
 on:
   push:
     branches: [ "main", "develop", "master" ]
-  pull_request:
-    branches: [ "main", "master" ]
   workflow_dispatch:
 
 jobs:
   build-apk:
     runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: SubXPlayerClone_Repo
     env:
       SHERPA_VERSION: "2.0.3"
 
@@ -28,15 +29,7 @@ jobs:
         with:
           gradle-version: "8.11.1"
 
-      - name: Cache sherpa-onnx AAR
-        id: cache-sherpa
-        uses: actions/cache@v4
-        with:
-          path: app/libs/sherpa-onnx-${{ env.SHERPA_VERSION }}.aar
-          key: sherpa-onnx-aar-${{ env.SHERPA_VERSION }}
-
       - name: Download sherpa-onnx Prebuilt AAR
-        if: steps.cache-sherpa.outputs.cache-hit != 'true'
         run: |
           mkdir -p app/libs
           curl -L --fail --retry 3 \
@@ -54,6 +47,6 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: subx-clone-debug-apk
-          path: app/build/outputs/apk/debug/app-debug.apk
+          path: SubXPlayerClone_Repo/app/build/outputs/apk/debug/app-debug.apk
           retention-days: 14
           
