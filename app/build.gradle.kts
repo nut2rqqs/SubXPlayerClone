@@ -22,8 +22,8 @@ android {
         applicationId = "com.subxclone.player"
         minSdk = 26
         targetSdk = 35
-        versionCode = 2
-        versionName = "1.0.0"
+        versionCode = 3
+        versionName = "2.0.0-Pro"
 
         ndk {
             abiFilters += listOf("arm64-v8a")
@@ -53,6 +53,7 @@ android {
 dependencies {
     implementation(fileTree(mapOf("dir" to "libs", "include" to listOf("*.aar"))))
     implementation("androidx.media3:media3-exoplayer:1.5.1")
+    implementation("androidx.media3:media3-exoplayer-hls:1.5.1")
     implementation("androidx.media3:media3-ui:1.5.1")
 
     val composeBom = platform("androidx.compose:compose-bom:2025.02.00")
