@@ -117,7 +117,7 @@ class SenseVoicePipeline(
                     }
 
                     if (text.isNotEmpty()) {
-                        val cue = SubtitleCue(seg.index, seg.startMs, seg.endMs, text)
+                        val cue = SubtitleCue(seg.startMs.toInt(), seg.startMs, seg.endMs, text) // id = startMs: stable across seeks
                         upsertCue(cue)
                         pendingBatch.add(cue)
                         _statusText.value = "ถอดเสียงล่วงหน้าได้ ${_cues.value.size} ประโยค"

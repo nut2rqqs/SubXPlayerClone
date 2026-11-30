@@ -46,6 +46,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import java.io.File
 import java.util.Locale
+import java.util.concurrent.atomic.AtomicLong
 
 private enum class AppScreen { DASHBOARD, SETTINGS, PLAYER }
 
@@ -58,6 +59,9 @@ class MainActivity : ComponentActivity() {
     private var currentUri: Uri? = null
     private var currentSrtFile: File? = null
     private var isLandscapeLocked = false
+
+    // Thread-safety contract: ExoPlayer is touched ONLY on main. Background coroutines read this mirror.
+    private val playbackPosMs = AtomicLong(0L)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -85,7 +89,8 @@ class MainActivity : ComponentActivity() {
                     val uri = currentUri ?: return
                     if (uri.scheme == "http" || uri.scheme == "https") return
                     val srt = currentSrtFile ?: return
-                    pipeline.startOrSeek(uri, newPos.positionMs, srt) { exoPlayer.currentPosition }
+                    playbackPosMs.set(newPos.positionMs)
+                    pipeline.startOrSeek(uri, newPos.positionMs, srt) { playbackPosMs.get() }
                 }
             }
         })
@@ -148,7 +153,8 @@ class MainActivity : ComponentActivity() {
                 exoPlayer.setMediaItem(MediaItem.fromUri(uri))
                 exoPlayer.prepare()
                 exoPlayer.playWhenReady = true
-                pipeline.startOrSeek(uri, 0L, srt) { exoPlayer.currentPosition }
+                playbackPosMs.set(0L)
+                pipeline.startOrSeek(uri, 0L, srt) { playbackPosMs.get() }
                 screen = AppScreen.PLAYER
             }
         }
@@ -188,7 +194,9 @@ class MainActivity : ComponentActivity() {
 
         LaunchedEffect(screen) {
             while (screen == AppScreen.PLAYER) {
-                posMs = exoPlayer.currentPosition
+                val p = exoPlayer.currentPosition   // main thread
+                posMs = p
+                playbackPosMs.set(p)
                 delay(80L)
             }
         }

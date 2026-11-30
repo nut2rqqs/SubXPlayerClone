@@ -44,7 +44,7 @@ object SrtCacheManager {
                 val end = parseTime(parts[1].trim())
                 val trans = lines[2]
                 val src = if (lines.size >= 4) lines[3] else trans
-                list.add(SubtitleCue(index + 1, start, end, src, trans))
+                list.add(SubtitleCue(start.toInt(), start, end, src, trans))
             }
         }
         return list
