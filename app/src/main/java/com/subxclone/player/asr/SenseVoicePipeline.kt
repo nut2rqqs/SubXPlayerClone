@@ -1,115 +1,173 @@
 package com.subxclone.player.asr
 
+import android.content.Context
 import android.net.Uri
-import com.k2fsa.sherpa.onnx.FeatureConfig
-import com.k2fsa.sherpa.onnx.OfflineModelConfig
-import com.k2fsa.sherpa.onnx.OfflineRecognizer
-import com.k2fsa.sherpa.onnx.OfflineRecognizerConfig
-import com.k2fsa.sherpa.onnx.OfflineSenseVoiceModelConfig
+import com.k2fsa.sherpa.onnx.*
 import com.subxclone.player.data.translation.HybridGroqTranslator
 import com.subxclone.player.domain.model.SrtCacheManager
 import com.subxclone.player.domain.model.SubtitleCue
-import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.Job
-import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.StateFlow
-import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.flow.update
-import kotlinx.coroutines.launch
+import kotlinx.coroutines.*
+import kotlinx.coroutines.flow.*
 import java.io.File
 
-class SenseVoiceRecognizer(modelDir: File) {
-    private val recognizer: OfflineRecognizer? = runCatching {
-        val modelFile = File(modelDir, "model.int8.onnx")
-        val tokensFile = File(modelDir, "tokens.txt")
-        if (!modelFile.exists() || !tokensFile.exists()) return@runCatching null
-
-        val senseVoiceConfig = OfflineSenseVoiceModelConfig(
-            model = modelFile.absolutePath,
-            language = "",
-            useInverseTextNormalization = true
-        )
-        val modelConfig = OfflineModelConfig(
-            senseVoice = senseVoiceConfig,
-            tokens = tokensFile.absolutePath,
-            numThreads = 4,
-            provider = "cpu"
-        )
-        val config = OfflineRecognizerConfig(
-            featConfig = FeatureConfig(sampleRate = 16000, featureDim = 80),
-            modelConfig = modelConfig
-        )
-        OfflineRecognizer(assetManager = null, config = config)
-    }.getOrNull()
-
-    fun isReady(): Boolean = recognizer != null
-
-    fun transcribe16kMono(samples: FloatArray): String {
-        val engine = recognizer ?: return ""
-        val stream = engine.createStream()
-        return try {
-            stream.acceptWaveform(samples, 16000)
-            engine.decode(stream)
-            engine.getResult(stream).text.trim()
-        } finally {
-            stream.release()
-        }
-    }
-
-    fun release() {
-        recognizer?.release()
-    }
-}
-
-class LookAheadSubtitleController(
-    private val scope: CoroutineScope,
-    private val extractor: Mp4PcmLookAheadExtractor,
-    private val recognizer: SenseVoiceRecognizer,
+class SenseVoicePipeline(
+    private val context: Context,
+    private val modelDir: File,
     private val translator: HybridGroqTranslator,
-    private val cacheDir: File
+    private val scope: CoroutineScope
 ) {
+    private val extractor = Mp4PcmLookAheadExtractor(context, maxLookAheadMs = 45_000L)
+    private var recognizer: OfflineRecognizer? = null
     private var activeJob: Job? = null
+
     private val _cues = MutableStateFlow<List<SubtitleCue>>(emptyList())
     val cues: StateFlow<List<SubtitleCue>> = _cues.asStateFlow()
 
-    fun startOrSeek(uri: Uri, startPositionMs: Long, playbackPosProvider: () -> Long) {
-        activeJob?.cancel()
-        if (!recognizer.isReady()) return
+    private val _statusText = MutableStateFlow("พร้อมทำงาน")
+    val statusText: StateFlow<String> = _statusText.asStateFlow()
 
-        activeJob = scope.launch(Dispatchers.IO) {
-            val pending = mutableListOf<SubtitleCue>()
-            val recentSource = ArrayDeque<String>()
+    init {
+        reloadModelIfAvailable()
+    }
 
-            extractor.extractSpeechSegments(uri, startPositionMs, playbackPosProvider).collect { seg ->
-                val text = recognizer.transcribe16kMono(seg.pcm16kMono)
-                if (text.isNotBlank()) {
-                    pending.add(SubtitleCue(seg.index, seg.startMs, seg.endMs, text))
-                    val threshold = if (_cues.value.isEmpty()) 2 else 8
-                    if (pending.size >= threshold) {
-                        flushBatch(uri, pending.toList(), recentSource.toList())
-                        pending.forEach {
-                            recentSource.addLast(it.sourceText)
-                            if (recentSource.size > 3) recentSource.removeFirst()
-                        }
-                        pending.clear()
-                    }
-                }
-            }
-            if (pending.isNotEmpty()) {
-                flushBatch(uri, pending.toList(), recentSource.toList())
-            }
+    @Synchronized
+    fun isModelReady(): Boolean = recognizer != null
+
+    @Synchronized
+    fun reloadModelIfAvailable(): Boolean {
+        val modelFile = File(modelDir, "model.int8.onnx")
+        val tokensFile = File(modelDir, "tokens.txt")
+        if (!modelFile.exists() || !tokensFile.exists() || modelFile.length() < 100_000_000L) {
+            _statusText.value = "ยังไม่ได้ติดตั้งโมเดล SenseVoice (กดดาวน์โหลดที่หน้าแรก)"
+            return false
+        }
+        return runCatching {
+            recognizer?.release()
+            val senseConfig = OfflineSenseVoiceModelConfig(
+                model = modelFile.absolutePath,
+                language = "auto",
+                useInverseTextNormalization = true
+            )
+            val modelConfig = OfflineModelConfig(
+                senseVoice = senseConfig,
+                tokens = tokensFile.absolutePath,
+                numThreads = 4,
+                debug = false,
+                provider = "cpu"
+            )
+            recognizer = OfflineRecognizer(
+                assetManager = null,
+                config = OfflineRecognizerConfig(
+                    featConfig = FeatureConfig(sampleRate = 16000, featureDim = 80),
+                    modelConfig = modelConfig
+                )
+            )
+            _statusText.value = "โมเดล SenseVoice CJK พร้อมใช้งาน"
+            true
+        }.getOrElse { err ->
+            _statusText.value = "โหลดโมเดลไม่สำเร็จ: ${err.localizedMessage ?: "ไฟล์ไม่สมบูรณ์"}"
+            false
         }
     }
 
-    private suspend fun flushBatch(uri: Uri, batch: List<SubtitleCue>, contextLines: List<String>) {
-        val translated = translator.translateBatchWithFallback(batch, contextLines)
-        val merged = batch.map { it.copy(translatedText = translated[it.id] ?: it.sourceText) }
-        _cues.update { old ->
-            val filtered = old.filter { existing -> merged.none { m -> m.startMs == existing.startMs } }
-            (filtered + merged).sortedBy { it.startMs }
+    fun startOrSeek(
+        videoUri: Uri,
+        startPosMs: Long,
+        srtCacheFile: File,
+        positionProvider: () -> Long
+    ) {
+        activeJob?.cancel()
+
+        // โหลดซับที่เคยแคชไว้ขึ้นมาแสดงทันทีหากเปิดคลิปซ้ำ
+        if (_cues.value.isEmpty() && srtCacheFile.exists()) {
+            val cached = SrtCacheManager.loadFromSrt(srtCacheFile)
+            if (cached.isNotEmpty()) {
+                _cues.value = cached
+                _statusText.value = "โหลดซับจากแคชแล้ว ${cached.size} ประโยค"
+            }
         }
-        val srtFile = File(cacheDir, "subcache_${uri.toString().hashCode()}.srt")
-        runCatching { SrtCacheManager.exportToSrt(_cues.value, srtFile) }
+
+        val activeRecognizer = recognizer
+        if (activeRecognizer == null && !reloadModelIfAvailable()) {
+            _statusText.value = "กรุณากลับไปหน้าแรกเพื่อกดดาวน์โหลดโมเดล AI ก่อน"
+            return
+        }
+
+        activeJob = scope.launch(Dispatchers.Default) {
+            val pendingBatch = mutableListOf<SubtitleCue>()
+            val contextHistory = ArrayDeque<String>(4)
+            _statusText.value = "กำลังสกัดเสียงล่วงหน้า..."
+
+            extractor.extractSpeechSegments(videoUri, startPosMs, positionProvider)
+                .collect { seg ->
+                    val rec = recognizer ?: return@collect
+                    // ข้ามช่วงที่มีซับในแคชอยู่แล้ว
+                    val alreadyCovered = _cues.value.any {
+                        kotlin.math.abs(it.startMs - seg.startMs) < 600L && !it.translatedText.isNullOrBlank()
+                    }
+                    if (alreadyCovered) return@collect
+
+                    val stream = rec.createStream()
+                    val text = try {
+                        stream.acceptWaveform(seg.pcm16kMono, 16000)
+                        rec.decode(stream)
+                        rec.getResult(stream).text.trim()
+                    } finally {
+                        stream.release()
+                    }
+
+                    if (text.isNotEmpty()) {
+                        val cue = SubtitleCue(seg.index, seg.startMs, seg.endMs, text)
+                        upsertCue(cue)
+                        pendingBatch.add(cue)
+                        _statusText.value = "ถอดเสียงล่วงหน้าได้ ${_cues.value.size} ประโยค"
+
+                        val urgentFirst = _cues.value.count { it.translatedText != null } < 3 && pendingBatch.size >= 2
+                        if (urgentFirst || pendingBatch.size >= 8) {
+                            flushBatch(pendingBatch.toList(), contextHistory, srtCacheFile)
+                            pendingBatch.clear()
+                        }
+                    }
+                }
+
+            if (pendingBatch.isNotEmpty()) {
+                flushBatch(pendingBatch.toList(), contextHistory, srtCacheFile)
+            }
+            _statusText.value = "พร้อมเล่นซับครบ ${_cues.value.size} ประโยค"
+        }
+    }
+
+    fun resetForNewVideo() {
+        activeJob?.cancel()
+        _cues.value = emptyList()
+    }
+
+    private suspend fun flushBatch(
+        batch: List<SubtitleCue>,
+        history: ArrayDeque<String>,
+        srtCacheFile: File
+    ) {
+        _statusText.value = "กำลังแปลไทย (${batch.size} ประโยค)..."
+        val translatedMap = translator.translateBatchWithFallback(batch, history.toList())
+        _cues.update { list ->
+            list.map { c -> translatedMap[c.id]?.let { t -> c.copy(translatedText = t) } ?: c }
+        }
+        batch.forEach { c ->
+            if (history.size >= 3) history.removeFirst()
+            history.addLast("${c.sourceText} -> ${translatedMap[c.id] ?: ""}")
+        }
+        runCatching { SrtCacheManager.exportToSrt(_cues.value, srtCacheFile) }
+        _statusText.value = "ซับพร้อมแสดงผล (${_cues.value.size} ประโยค)"
+    }
+
+    private fun upsertCue(cue: SubtitleCue) {
+        _cues.update { cur -> (cur.filterNot { it.id == cue.id } + cue).sortedBy { it.startMs } }
+    }
+
+    @Synchronized
+    fun release() {
+        activeJob?.cancel()
+        recognizer?.release()
+        recognizer = null
     }
 }
