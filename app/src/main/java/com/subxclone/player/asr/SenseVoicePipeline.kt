@@ -10,6 +10,8 @@ import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.*
 import java.io.File
 
+private const val MAX_TRANSLATE_BATCH = 4
+
 class SenseVoicePipeline(
     private val context: Context,
     private val modelDir: File,
@@ -94,45 +96,55 @@ class SenseVoicePipeline(
         }
 
         activeJob = scope.launch(Dispatchers.Default) {
-            val pendingBatch = mutableListOf<SubtitleCue>()
-            val contextHistory = ArrayDeque<String>(4)
-            _statusText.value = "กำลังสกัดเสียงล่วงหน้า..."
-
-            extractor.extractSpeechSegments(videoUri, startPosMs, positionProvider)
-                .collect { seg ->
-                    val rec = recognizer ?: return@collect
-                    // ข้ามช่วงที่มีซับในแคชอยู่แล้ว
-                    val alreadyCovered = _cues.value.any {
-                        kotlin.math.abs(it.startMs - seg.startMs) < 600L && !it.translatedText.isNullOrBlank()
-                    }
-                    if (alreadyCovered) return@collect
-
-                    val stream = rec.createStream()
-                    val text = try {
-                        stream.acceptWaveform(seg.pcm16kMono, 16000)
-                        rec.decode(stream)
-                        rec.getResult(stream).text.trim()
-                    } finally {
-                        stream.release()
-                    }
-
-                    if (text.isNotEmpty()) {
-                        val cue = SubtitleCue(seg.startMs.toInt(), seg.startMs, seg.endMs, text) // id = startMs: stable across seeks
-                        upsertCue(cue)
-                        pendingBatch.add(cue)
-                        _statusText.value = "ถอดเสียงล่วงหน้าได้ ${_cues.value.size} ประโยค"
-
-                        val urgentFirst = _cues.value.count { it.translatedText != null } < 3 && pendingBatch.size >= 2
-                        if (urgentFirst || pendingBatch.size >= 8) {
-                            flushBatch(pendingBatch.toList(), contextHistory, srtCacheFile)
-                            pendingBatch.clear()
+            // ASR and translation run in parallel: ASR never waits for the network.
+            val translateChannel = kotlinx.coroutines.channels.Channel<SubtitleCue>(kotlinx.coroutines.channels.Channel.UNLIMITED)
+            val translateJob = launch(Dispatchers.IO) {
+                val history = ArrayDeque<String>(4)
+                while (true) {
+                    val first = translateChannel.receiveCatching().getOrNull() ?: break
+                    val batch = mutableListOf(first)
+                    // gather a few more cues, but never wait longer than ~0.8s
+                    withTimeoutOrNull(800L) {
+                        while (batch.size < MAX_TRANSLATE_BATCH) {
+                            val next = translateChannel.receiveCatching().getOrNull() ?: break
+                            batch.add(next)
                         }
                     }
+                    flushBatch(batch.toList(), history, srtCacheFile)
                 }
-
-            if (pendingBatch.isNotEmpty()) {
-                flushBatch(pendingBatch.toList(), contextHistory, srtCacheFile)
             }
+            _statusText.value = "กำลังสกัดเสียงล่วงหน้า..."
+
+            try {
+                extractor.extractSpeechSegments(videoUri, startPosMs, positionProvider)
+                    .collect { seg ->
+                        val rec = recognizer ?: return@collect
+                        // ข้ามช่วงที่มีซับในแคชอยู่แล้ว
+                        val alreadyCovered = _cues.value.any {
+                            kotlin.math.abs(it.startMs - seg.startMs) < 600L && !it.translatedText.isNullOrBlank()
+                        }
+                        if (alreadyCovered) return@collect
+
+                        val stream = rec.createStream()
+                        val text = try {
+                            stream.acceptWaveform(seg.pcm16kMono, 16000)
+                            rec.decode(stream)
+                            rec.getResult(stream).text.trim()
+                        } finally {
+                            stream.release()
+                        }
+
+                        if (text.isNotEmpty()) {
+                            val cue = SubtitleCue(seg.startMs.toInt(), seg.startMs, seg.endMs, text) // id = startMs: stable across seeks
+                            upsertCue(cue)
+                            translateChannel.trySend(cue)
+                            _statusText.value = "ถอดเสียงล่วงหน้าได้ ${_cues.value.size} ประโยค"
+                        }
+                    }
+            } finally {
+                translateChannel.close()
+            }
+            translateJob.join()
             _statusText.value = "พร้อมเล่นซับครบ ${_cues.value.size} ประโยค"
         }
     }
@@ -157,7 +169,9 @@ class SenseVoicePipeline(
             history.addLast("${c.sourceText} -> ${translatedMap[c.id] ?: ""}")
         }
         runCatching { SrtCacheManager.exportToSrt(_cues.value, srtCacheFile) }
-        _statusText.value = "ซับพร้อมแสดงผล (${_cues.value.size} ประโยค)"
+        _statusText.value = if (translatedMap.size < batch.size)
+            "แปลไม่ครบ ${translatedMap.size}/${batch.size} (HTTP ${translator.lastHttpCode})"
+        else "ซับพร้อมแสดงผล (${_cues.value.size} ประโยค)"
     }
 
     private fun upsertCue(cue: SubtitleCue) {

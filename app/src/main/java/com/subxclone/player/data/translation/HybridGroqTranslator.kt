@@ -24,9 +24,13 @@ class HybridGroqTranslator(
     private val json = Json { ignoreUnknownKeys = true }
     private val mediaType = "application/json; charset=utf-8".toMediaType()
     private val client = OkHttpClient.Builder()
-        .connectTimeout(10, TimeUnit.SECONDS)
-        .readTimeout(15, TimeUnit.SECONDS)
+        .connectTimeout(5, TimeUnit.SECONDS)
+        .readTimeout(12, TimeUnit.SECONDS)
         .build()
+
+    /** Last HTTP status from a translation API call (-1 = network/parse error). For diagnostics. */
+    @Volatile var lastHttpCode: Int = 0
+        private set
 
     private val groqRoundRobin = AtomicInteger(0)
     private val fallbackRoundRobin = AtomicInteger(0)
@@ -108,6 +112,7 @@ class HybridGroqTranslator(
             if (now < cooldownUntil && total > 1) continue
 
             val (httpCode, parsedMap) = executeSingleRequest(url, key, model, disableGroqReasoning, cues, contextLines)
+            lastHttpCode = httpCode
             if (httpCode == 429) {
                 // พักคีย์ที่ติด Rate Limit 60 วินาที แล้ววนไปลองคีย์ตัวถัดไปทันที
                 keyCooldownUntilMs[key] = System.currentTimeMillis() + 60_000L
