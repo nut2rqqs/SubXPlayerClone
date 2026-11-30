@@ -1,4 +1,4 @@
-# Project Handoff: SubXPlayerClone (SubX AI Player) — อัปเดต 2026-11-30
+# Project Handoff: SubXPlayerClone (SubX AI Player) — อัปเดต 2026-11-30 (รอบ 4: ใช้ sherpa-onnx 2.0.3 จาก GitHub Release)
 
 Repo: https://github.com/nut2rqqs/SubXPlayerClone · package `com.subxclone.player` · v2.0.0-Pro (versionCode 3)
 Stack: Kotlin 2.1.0, AGP 8.7.3, Compose (BOM 2025.02.00), Media3 1.5.1, sherpa-onnx (SenseVoiceSmall INT8), Groq/OpenRouter + ML Kit, GitHub Actions
@@ -14,7 +14,7 @@ Stack: Kotlin 2.1.0, AGP 8.7.3, Compose (BOM 2025.02.00), Media3 1.5.1, sherpa-o
 | ASR (sherpa-onnx SenseVoice) + ModelDownloadManager | ✅ มี |
 | Translator 3 ชั้น (Groq → OpenRouter → ML Kit) | ✅ มี (ต้องตรวจชื่อโมเดล ดูข้อ 4) |
 | Playlist / Folder / M3U | ❌ **ยังไม่มีในโค้ด** (มีแต่ใน CLAUDE.md) |
-| CI/CD | ⚠️ มี 2 workflow ชนกัน และ URL AAR น่าจะผิด (ข้อ 5) |
+| CI/CD | 🔧 เขียนใหม่แล้ว ดึง AAR 2.0.3 จาก GitHub Release อัตโนมัติ — ยังไม่เคย build ผ่านจริง |
 | **Crash `Player is accessed on the wrong thread`** | 🔧 **แก้แล้วใน `crash-fix.patch`** ยังไม่ได้ build/ทดสอบบนเครื่อง |
 
 ---
@@ -72,18 +72,25 @@ Current thread: 'DefaultDispatcher-worker-2'   Expected thread: 'main'
 
 ---
 
-## 4. CI/CD — ต้องแก้ก่อนจะ build ได้
+## 4. CI/CD และ sherpa-onnx AAR (แก้ไขรอบ 4: ใช้ v2.0.3 จาก GitHub Release)
 
-1. **มี 2 workflow ชื่อเดียวกัน** (`main.yml`, `android-ci.yml`) ทั้งคู่ trigger ตอน push `main`
-   - `main.yml` ตั้ง `working-directory: SubXPlayerClone_Repo` แต่ใน repo จริงโครงการอยู่ที่ root → **job นี้จะ fail**
-   - แนะนำ: **ลบ `main.yml`** เก็บ `android-ci.yml` (มี auto-detect directory)
-2. **เวอร์ชัน sherpa-onnx `2.0.3` น่าจะไม่มีจริง** — release ของ k2-fsa/sherpa-onnx ที่ผมค้นเจอเป็นชุด `v1.12.x` / `v1.13.x` และไฟล์ AAR ถูกอัปโหลดไว้ที่ Hugging Face `csukuangfj/sherpa-onnx-libs` โฟลเดอร์ `android/aar` (ล่าสุดที่เห็นคือ `sherpa-onnx-1.12.14.aar`) ไม่ได้อยู่ในไฟล์แนบของ GitHub release ตามที่ workflow ใช้ curl → `curl --fail` จะ 404
-   - แนะนำ: ตั้ง `SHERPA_VERSION` เป็นเวอร์ชันที่มีจริง (ยืนยันรายชื่อไฟล์บน HF ก่อน) และเปลี่ยน URL เป็น `https://huggingface.co/csukuangfj/sherpa-onnx-libs/resolve/main/android/aar/sherpa-onnx-${SHERPA_VERSION}.aar`
-   - ⚠️ API ของ `OfflineSenseVoiceModelConfig`/`OfflineRecognizerConfig` อาจต่างกันตามเวอร์ชัน ให้ build จริงแล้วแก้ compile error
-3. ไม่มี Gradle wrapper — workflow พึ่ง `setup-gradle` + `gradle assembleDebug` ใช้ได้ แต่แนะนำสร้าง wrapper (`gradle wrapper --gradle-version 8.11.1`) แล้ว commit เพื่อให้ build ในเครื่อง/Android Studio ได้
-4. ชื่อ artifact ต่างกันในสองไฟล์ (`subx-clone-debug-apk` vs `subx-clone-full-apk`) — เหลือชื่อเดียว
-5. เพิ่ม: `concurrency` (ยกเลิก build ซ้ำ), `gradle/actions/setup-gradle` cache ใช้อยู่แล้ว, และขั้น `./gradlew lint` หรืออย่างน้อย `compileDebugKotlin` บน PR
-6. ถ้าจะแจก APK: ทำ release signing (keystore เก็บใน Secrets) แทน debug APK และห้ามใส่ API key ตอน build (ดูข้อ 3.1)
+**แก้คำวิเคราะห์เดิม:** ในรอบแรกผมสรุปผิดว่า sherpa-onnx `2.0.3` ไม่มีจริง — ผลตรวจล่าสุดยืนยันว่า **v2.0.3 เป็น Latest release (22 พ.ย. 2026)** และมีไฟล์ `sherpa-onnx-2.0.3.aar` (~50 MB, sha256 `4c766e2e74c9d33d595338c21fe3b305c73ba45d47e96a235675c33142a2ec50`) แนบบน GitHub Release โดยตรง **ไม่ต้องพึ่ง Hugging Face หรือ AWS**
+URL: `https://github.com/k2-fsa/sherpa-onnx/releases/download/v2.0.3/sherpa-onnx-2.0.3.aar` (ประกอบจากรูปแบบมาตรฐานของ GitHub + ชื่อ asset บนหน้า release; ยังไม่ได้ทดสอบดาวน์โหลดจริง)
+
+### สถานะไฟล์ CI
+- ลบ `main.yml` (ชี้โฟลเดอร์ที่ไม่มี → fail ทุกครั้ง)
+- `android-ci.yml` ใหม่: ถ้ามี `.aar` ใน `app/libs/` จะใช้ตัวนั้น ถ้าไม่มีจะ `curl` จาก GitHub Release v2.0.3 แล้วตรวจ SHA-256 ก่อน build; มี `concurrency`/`timeout`; artifact ชื่อ `subx-clone-debug-apk`
+- `.gitignore` ไม่ได้บล็อก `app/libs/*.aar` แล้ว (ถ้าอยาก commit AAR เอง ทำได้ ขนาด 50 MB ไม่เกินลิมิต 100 MB)
+
+### สิ่งที่ผู้ใช้ต้องทำ
+1. วางไฟล์ `android-ci.yml` ใหม่ (และ `.gitignore`, `HANDOFF.md`) แล้ว `git add -A && git commit && git push`
+2. ดูผลที่แท็บ Actions → *Android CI Build*
+
+### ความเสี่ยงที่ยังเหลือ
+- API ของ `OfflineSenseVoiceModelConfig` / `OfflineRecognizerConfig` อาจต่างจากเวอร์ชันที่โค้ดเขียนไว้ (กระโดดเป็นเมเจอร์ 2.x) → อาจ compile error ต้องแก้ทีละจุดหลัง build จริง; ถ้าแก้ยาก ทางถอยคือเวอร์ชัน 1.12.14/1.13.x
+- ไม่มี Gradle wrapper (CI ใช้ `setup-gradle` ได้)
+- แจก APK จริง: ทำ release signing และห้ามใส่ API key ตอน build
+- โมเดลเสียงยังดึงจาก Hugging Face ตอนผู้ใช้กดดาวน์โหลดในแอป (`ModelDownloadManager.kt`)
 
 ---
 
@@ -91,7 +98,8 @@ Current thread: 'DefaultDispatcher-worker-2'   Expected thread: 'main'
 
 **Phase 0 — ทำให้ build ผ่านและไม่ crash (ทำก่อน)**
 - [ ] `git apply crash-fix.patch`
-- [ ] ลบ `main.yml`, แก้ URL/เวอร์ชัน AAR, push แล้วดูว่า Actions เขียว
+- [x] ลบ `main.yml`, เขียน `android-ci.yml` ใหม่
+- [ ] push ไฟล์ CI ใหม่ แล้วรัน Actions ให้เขียว (ข้อ 4)
 - [ ] rotate API key เก่าถ้าเคยใส่ใน Secrets แล้วแจก APK
 - [ ] ติดตั้ง APK → เปิดไฟล์ MP4 → seek ไปมา 10+ ครั้ง ต้องไม่ crash
 
